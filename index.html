@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>クディッチ3D - 2P相互視認＆180度完全反転2P対戦・ゼロラグ完全版</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script>
+    if (typeof THREE === 'undefined') {
+      document.write('<script src="https://unpkg.com/three@0.128.0/build/three.min.js"><\/script>');
+    }
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800;900&family=Noto+Sans+JP:wght@500;700;900&display=swap" rel="stylesheet" />
+  <style>
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #6ebdf7;
+      font-family: 'Inter', 'Noto Sans JP', sans-serif;
+      touch-action: none;
+    }
+
+    /* Main WebGL Canvas */
+    #gl-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      display: block;
+      z-index: 1;
+    }
+
+    /* Viewport Containers */
+    .viewport-pane {
+      position: fixed;
+      left: 0;
+      width: 100vw;
+      overflow: hidden;
+      z-index: 5;
+      pointer-events: none;
+    }
+
+    #p1-container {
+      bottom: 0;
+      height: 100vh;
+    }
+
+    body.split-mode #p1-container {
+      height: 50vh;
+      border-top: 2px solid rgba(250, 204, 21, 0.95);
+    }
+
+    /* 2P Top Half: Entire 2P 3D Canvas + HUD + Touch Controls Rotated 180deg */
+    #p2-container {
+      top: 0;
+      height: 50vh;
+      transform: rotate(180deg);
+      transform-origin: center center;
+      border-top: 2px solid rgba(52, 211, 153, 0.95);
+      background: #6ebdf7;
+    }
+
+    /* 2P Dedicated 2D Mirror Canvas inside #p2-container so 3D + Broom + HUD rotate 180deg together */
+    #canvas-p2 {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      z-index: 1;
+      pointer-events: none;
+    }
+
+    /* 1:1 Direct Touch Swipe Look Layer */
+    .look-surface {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: auto;
+      touch-action: none;
+      z-index: 2;
+    }
+
+    /* Smooth Peripheral Speed-Line Vignette (Zero Center Jitter) */
+    .wind-overlay {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 3;
+      opacity: 0;
+      transition: opacity 0.16s ease-out;
+      background:
+        repeating-conic-gradient(
+          from 0deg at 50% 50%,
+          rgba(255, 255, 255, 0.14) 0deg 1.2deg,
+          transparent 1.2deg 9deg
+        ),
+        radial-gradient(circle at center, transparent 52%, rgba(186, 230, 253, 0.42) 100%);
+      -webkit-mask-image: radial-gradient(circle at center, transparent 48%, black 88%);
+      mask-image: radial-gradient(circle at center, transparent 48%, black 88%);
+      box-shadow: inset 0 0 72px rgba(125, 211, 252, 0.55);
+    }
+    .wind-overlay.active { opacity: 1; }
+
+    .stun-overlay {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 3;
+      opacity: 0;
+      transition: opacity 0.1s linear;
+      background: radial-gradient(circle at center, transparent 42%, rgba(239, 68, 68, 0.42) 100%);
+      box-shadow: inset 0 0 70px rgba(220, 38, 38, 0.68);
+    }
+    .stun-overlay.active { opacity: 1; }
+
+    /* Center Aim Reticle with Smart Lock-On Highlight */
+    .reticle {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: 24px;
+      height: 24px;
+      border: 2px solid rgba(255, 255, 255, 0.92);
+      border-radius: 50%;
+      pointer-events: none;
+      z-index: 4;
+      box-shadow: 0 0 6px rgba(0, 0, 0, 0.5);
+      transition: transform 0.08s ease, border-color 0.08s ease, box-shadow 0.08s ease;
+    }
+    .reticle::after {
+      content: '';
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: #facc15;
+    }
+    .reticle.has-quaffle {
+      width: 30px;
+      height: 30px;
+      border-width: 2.5px;
+      border-color: #ef4444;
+      box-shadow: 0 0 14px rgba(239, 68, 68, 0.9);
+    }
+    .reticle.has-quaffle::after {
+      width: 7px;
+      height: 7px;
+      background: #ef4444;
+    }
+    .reticle.target-locked {
+      transform: translate(-50%, -50%) scale(1.26);
+      border-color: #fde047;
+      box-shadow: 0 0 20px rgba(250, 204, 21, 1);
+    }
+    .reticle.target-locked::after {
+      background: #fde047;
+    }
+
+    /* Top Scoreboard & Boost Gauge HUD (Zero Ball Location Trackers) */
+    .hud-stack {
+      position: absolute;
+      top: 8px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 15;
+      pointer-events: none;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      width: min(82%, 520px);
+    }
+    body.split-mode .hud-stack {
+      top: 4px;
+      gap: 2px;
+      width: min(76%, 440px);
+    }
+
+    .score-pill {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      padding: 5px 14px;
+      border-radius: 9999px;
+      background: rgba(15, 23, 42, 0.84);
+      border: 1.5px solid rgba(255, 255, 255, 0.28);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.32);
+      color: #fff;
+    }
+    body.split-mode .score-pill { padding: 2px 10px; }
+
+    .status-pill {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 2px 11px;
+      border-radius: 9999px;
+      background: rgba(15, 23, 42, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      font-size: 0.72rem;
+      color: #f8fafc;
+    }
+    body.split-mode .status-pill {
+      padding: 1px 8px;
+      font-size: 0.6rem;
+      gap: 4px;
+    }
+
+    .boost-meter-wrap {
+      width: 66px;
+      height: 7px;
+      border-radius: 9999px;
+      background: rgba(255, 255, 255, 0.18);
+      overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+    }
+    .boost-meter-fill {
+      height: 100%;
+      width: 100%;
+      border-radius: 9999px;
+      background: linear-gradient(90deg, #f59e0b, #fde047);
+    }
+
+    /* Event Callout Banner */
+    .callout-banner {
+      position: absolute;
+      top: 26%;
+      left: 50%;
+      transform: translate(-50%, -50%) scale(0.86);
+      z-index: 18;
+      pointer-events: none;
+      font-size: clamp(1.3rem, 3.8vw, 2.5rem);
+      font-weight: 900;
+      color: #facc15;
+      text-shadow: 0 3px 10px rgba(0, 0, 0, 0.92), 0 0 18px rgba(250, 204, 21, 0.85);
+      opacity: 0;
+      transition: opacity 0.14s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+      white-space: nowrap;
+    }
+    .callout-banner.visible {
+      opacity: 1;
+      transform: translate(-50%, -50%) scale(1);
+    }
+
+    /* Global Top-Right Quick Controls (Sensitivity, Sound, Pause/Menu) */
+    #global-tools {
+      position: fixed;
+      top: 10px;
+      right: 10px;
+      z-index: 35;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    body.split-mode #global-tools {
+      top: 50%;
+      transform: translateY(-50%);
+      right: 8px;
+    }
+
+    .tool-btn {
+      padding: 6px 10px;
+      border-radius: 11px;
+      background: rgba(15, 23, 42, 0.88);
+      color: #fff;
+      border: 1.5px solid rgba(255, 255, 255, 0.32);
+      font-size: 0.72rem;
+      font-weight: 800;
+      cursor: pointer;
+      transition: transform 0.08s;
+    }
+    .tool-btn:active { transform: scale(0.92); }
+
+    /* Multi-Touch Buttons */
+    .touch-layer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 12;
+    }
+
+    .pad-btn {
+      position: absolute;
+      pointer-events: auto;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      border-radius: 50%;
+      background: rgba(15, 23, 42, 0.56);
+      border: 2px solid rgba(255, 255, 255, 0.62);
+      color: #ffffff;
+      font-weight: 800;
+      font-size: 0.78rem;
+      line-height: 1.08;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+      touch-action: none;
+      cursor: pointer;
+    }
+    .pad-btn.active {
+      transform: scale(0.91);
+      background: rgba(255, 255, 255, 0.92);
+      color: #0f172a;
+      border-color: #facc15;
+      box-shadow: 0 0 16px rgba(250, 204, 21, 0.95);
+    }
+
+    /* 1P Fullscreen Ergonomic Layout */
+    .btn-fwd  { left: 82px;  bottom: 148px; width: 62px; height: 62px; }
+    .btn-back { left: 82px;  bottom: 16px;  width: 62px; height: 62px; }
+    .btn-left { left: 14px;  bottom: 82px;  width: 62px; height: 62px; }
+    .btn-right{ left: 150px; bottom: 82px;  width: 62px; height: 62px; }
+
+    .btn-up   { left: 224px; bottom: 122px; width: 64px; height: 64px; background: rgba(14, 116, 144, 0.64); font-size: 0.75rem; }
+    .btn-down { left: 224px; bottom: 42px;  width: 64px; height: 64px; background: rgba(14, 116, 144, 0.64); font-size: 0.75rem; }
+
+    /* Right-Hand Index Finger Boost Button (Right edge, slightly above center) */
+    .btn-boost {
+      right: 18px;
+      top: 30%;
+      width: 84px;
+      height: 84px;
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.85), rgba(217, 119, 6, 0.92));
+      border: 2.5px solid rgba(254, 240, 138, 0.95);
+      color: #fff;
+      font-size: 0.92rem;
+      font-weight: 900;
+      box-shadow: 0 0 20px rgba(245, 158, 11, 0.55);
+    }
+    .btn-boost.active {
+      background: linear-gradient(135deg, #fde047, #f59e0b);
+      color: #1e1b4b;
+      box-shadow: 0 0 26px rgba(253, 224, 71, 0.98);
+    }
+
+    /* Bottom-Right Main Action Button */
+    .btn-action {
+      right: 18px;
+      bottom: 20px;
+ 
